@@ -461,6 +461,13 @@ class Facebook(Meta):
             return "hidden"                         # hidden, control fine, still hidden
         return False
 
+    def comments(self, r) -> list[dict]:
+        return self.get(f"{GRAPH}/{r['vid']}/comments", fields="id,from,message", filter="stream", limit=100)["data"]
+
+    def comment(self, r, text) -> str:
+        """One request, never repeated here: a lost answer may mean the comment is there."""
+        return self.post_form(f"{GRAPH}/{r['vid']}/comments", {"message": text})["id"]
+
     def cover(self, item, r):
         edge = "ktktktktktktktktktktktkt"
         body = (f'--{edge}\r\nContent-Disposition: form-data; name="is_preferred"\r\n\r\ntrue\r\n--{edge}\r\nContent-Disposition: '

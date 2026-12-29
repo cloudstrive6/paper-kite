@@ -28,7 +28,8 @@ def run(args, data: bytes | None = None) -> tuple[int, bytes]:
 
 
 def push(repo: str, vault: str, config: str, send: bool, read, write, run=run) -> None:
-    read_config(config)                             # refuses a half-filled file
+    if read_config(config)["fb_comments"] is None:  # and read_config refuses a half-filled file
+        raise SystemExit("Not sent: the comment wordings are empty, double or too long.")
     values = {"CONFIG": json.dumps(json.loads(config), separators=(",", ":"))}
     for k in (*SECRETS, *OPTIONAL):
         values[k] = read(vault + k)

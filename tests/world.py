@@ -27,12 +27,12 @@ HOURS = json.loads(os.environ.get("PK_TEST_HOURS", "[1, 9, 17]"))
 REPO = "someone/some-repo"
 CONTROL = "https://www.facebook.com/reel/999/"
 CONFIG = {"label": "LABELWORD", "timezone": TZ, "slot_hours": HOURS, "slot_days": [0, 1, 2, 3, 4, 5, 6], "language": "en", "yt_handle": "@HandleWord", "fb_page_name": "Pageword One",
-          "ig_username": "igword", "tiktok_name": "Tokword One", "fb_control_url": CONTROL, "meta_app_live": True, "banned_words": ["Famous Writer"], "required_words": ["CAPWORD"]}
+          "ig_username": "igword", "tiktok_name": "Tokword One", "fb_control_url": CONTROL, "meta_app_live": True, "banned_words": ["Famous Writer"], "required_words": ["CAPWORD"], "fb_comments": ["SAYWORD one", "SAYWORD two"]}
 KEY = Fernet.generate_key().decode()
 SECRETS = {"YT_CLIENT_ID": "cidSECRET", "YT_CLIENT_SECRET": "csSECRET", "YT_REFRESH_TOKEN": "rtSECRET", "META_PAGE_ACCESS_TOKEN": "ptSECRET",
            "META_PAGE_ID": "777001", "META_IG_USER_ID": "777002", "POSTFORME_API_KEY": "pkSECRET"}
 TELEGRAM = {"TELEGRAM_BOT_TOKEN": "tgSECRET", "TELEGRAM_CHAT_ID": "777003"}
-PRIVATE = [*SECRETS.values(), *TELEGRAM.values(), KEY, "LABELWORD", "HandleWord", "Pageword", "igword", "Tokword", "TITLEWORD", "CAPWORD", "signedlink", TZ]
+PRIVATE = [*SECRETS.values(), *TELEGRAM.values(), KEY, "LABELWORD", "HandleWord", "Pageword", "igword", "Tokword", "TITLEWORD", "CAPWORD", "SAYWORD", "signedlink", TZ]
 GOOD = {"w": 1080, "h": 1920, "vcodec": "h264", "acodec": "aac", "fps": 30.0, "square": True, "rotated": False, "seconds": 540.0, "lufs": -14.1}
 # the page Facebook really gives a stranger for a reel it will not show (shortened): its scripts say "Unavailable" on every page
 SCRIPT = b'<html><head><style>.a{}</style><script>requireLazy({"enableLoadingUnavailableResources":true})</script></head><body>'
@@ -63,6 +63,7 @@ class World:
         self.slow_list = self.late = 0
         self.yt, self.sess, self.fb, self.ig, self.igm, self.tt, self.ttm = {}, {}, {}, {}, {}, {}, {}
         self.sent, self.log, self.fb_hidden, self.control_ok, self.bad = [], "", False, True, {}
+        self.said, self.comment = {}, ""
         self.enabled, self.config, self.telegram = "yes", dict(CONFIG), telegram
         self.on_call, self.trigger, self.platform, self.names = None, "workflow_dispatch", "all", []
         if init:
@@ -80,7 +81,7 @@ class World:
         return self.nid
 
     def env(self):
-        return {"GITHUB_REPOSITORY": REPO, "GH_TOKEN": "ghSECRET", "STATE_KEY": KEY, "CONFIG": json.dumps(self.config), "PUBLISH_ENABLED": self.enabled,
+        return {"GITHUB_REPOSITORY": REPO, "GH_TOKEN": "ghSECRET", "STATE_KEY": KEY, "CONFIG": json.dumps(self.config), "PUBLISH_ENABLED": self.enabled, "FB_COMMENT": self.comment,
                 "GITHUB_EVENT_NAME": self.trigger, "PLATFORM": self.platform,
                 **SECRETS, **(TELEGRAM if self.telegram else {})}
 
@@ -284,6 +285,15 @@ class World:
         assert headers["Authorization"] == "Bearer ptSECRET" and "ptSECRET" not in url
         p = urllib.parse.urlparse(url).path.split("/v24.0/")[1]
         d = dict(urllib.parse.parse_qsl((body or b"").decode("latin1"))) if method == "POST" and not p.endswith("/thumbnails") else {}
+        if p.endswith("/comments"):
+            rows = self.said.setdefault(p.split("/")[0], [])
+            if method == "GET":
+                return self.j({"error": {"code": 10}}, 400) if self.bad.get("fb_no_read") else self.j({"data": [] if self.bad.get("fb_lag") else rows})
+            if self.bad.get("fb_no_comment"):
+                return self.j({"error": {"message": "SAYWORD", "code": 368}}, 400)
+            assert self.fb[p.split("/")[0]]["published"] and "SAYWORD" not in url
+            rows.append({"id": f"c{self.new()}", "from": {"id": "777001"}, "message": d["message"]})
+            return self.j({"id": rows[-1]["id"]})
         if method == "POST" and self.down(name):
             return self.down(name)
         if p == "777001":

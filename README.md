@@ -61,7 +61,7 @@ Secrets: `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, `YT_REFRESH_TOKEN`, `META_PAGE_ACCE
 
 `CONFIG` is one JSON object with exactly these fields: `label` (name used in alerts), `timezone`, `slot_hours`,
 `slot_days`, `language`, `yt_handle`, `fb_page_name`, `ig_username`, `tiktok_name`, `fb_control_url` (a reel known to be public),
-`meta_app_live` (set to `true` by hand once the Meta app is Live; there is no known API for it), `banned_words`, `required_words` (each must be in every caption, such as the word that
+`fb_comments` (the comment wordings, used in turn; `[]` for none), `meta_app_live` (set to `true` by hand once the Meta app is Live; there is no known API for it), `banned_words`, `required_words` (each must be in every caption, such as the word that
 says the story is made up). If the hours change, change the backup hours in `publish.yml` too: they must cover the slot and the six hours after it.
 
 On a PC, `private/config.json` holds `CONFIG` and `private/local.json` holds `{"repo": "...", "vault": "..."}`. The
@@ -105,6 +105,14 @@ Run in this folder, in Git Bash. Once, first: `py -m venv .venv` and `.venv/Scri
    `gh run list --repo "$REPO" --workflow publish.yml` and say `switch_off_dry_run`.
 9. **On, only after the owner's yes.** `gh variable set PUBLISH_ENABLED --repo "$REPO" --body yes`. The next run posts if a slot
    began less than 3 hours ago, else at the next slot. Off again: the same with `--body no`.
+
+## Comments under the Facebook videos
+
+Off unless the repo variable `FB_COMMENT` is exactly `on` and `fb_comments` in `CONFIG` has wordings. Then each video first sent after
+the switch gets one comment as the Page, once the public has been seen to get the video. It is asked for once, for ever: after a refusal
+or a lost answer the publisher only looks for it, then tells you. It never holds a post. Pinning is by hand; the alert has the link.
+The Page token needs `pages_manage_engagement` and `pages_read_user_content`. Before switching on, try one real video by hand.
+On: `gh variable set FB_COMMENT --repo "$REPO" --body on`. Off: the same with `--body off`.
 
 ## Outside timer
 

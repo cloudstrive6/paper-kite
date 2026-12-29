@@ -48,6 +48,7 @@ jobs:
           PLATFORM: ${{ inputs.platform }}
           COMMAND: ${{ inputs.command || 'tick' }}
           PUBLISH_ENABLED: ${{ vars.PUBLISH_ENABLED }}
+          FB_COMMENT: ${{ vars.FB_COMMENT }}
           GH_TOKEN: ${{ github.token }}
           STATE_KEY: ${{ secrets.STATE_KEY }}
           CONFIG: ${{ secrets.CONFIG }}

@@ -1088,6 +1088,188 @@ class Items(Base):
         self.assertEqual(w.cmd("check"), 1)
 
 
+class Comments(Base):
+    """One comment under each film, never two, only behind its own switch."""
+
+    def go(self, items=1, on="on", first=True):
+        w = self.world(items)
+        w.comment = on
+        if first:
+            w.cmd(at=SLOTS[0] - 30 * MIN)           # the switch is seen before anything is posted
+        return w
+
+    def said(self, w):
+        return [[m["message"] for m in rows] for rows in w.said.values()]
+
+    def pins(self, w):
+        return sum("pin it by hand" in s for s in w.sent)
+
+    def test_one_each_in_turn(self):
+        w = self.go(3)
+        for n in range(3):
+            w.cmd(at=SLOTS[n] + MIN)
+            self.assertEqual(len(self.said(w)), n)          # not before the public has been seen to get the film
+            self.settle(w, n)
+        self.assertEqual(self.said(w), [["SAYWORD one"], ["SAYWORD two"], ["SAYWORD one"]])
+        self.assertEqual(self.pins(w), 3)
+        self.one_each(w, [1, 2, 3])
+
+    def test_switch(self):
+        for on in ("", "off", "ON", "yes"):
+            w = self.go(on=on)
+            self.settle(w)
+            self.assertEqual(self.said(w), [], on)
+            self.one_each(w, [1])
+        w = self.go(on="on")
+        w.config["fb_comments"] = []
+        self.settle(w)
+        self.assertEqual(self.said(w), [])
+        w = self.go(2, on="", first=False)
+        w.cmd(at=SLOTS[0] + MIN)
+        w.comment = "on"                                    # film 1 went out before the switch: left alone
+        self.settle(w)
+        self.assertEqual(self.said(w), [])
+        self.settle(w, 1)
+        self.assertEqual(self.said(w), [["SAYWORD one"]])
+        w = self.go(2)
+        w.comment = ""
+        self.settle(w)                                      # off while film 1 goes out
+        w.comment = "on"
+        self.settle(w, 1)
+        self.assertEqual(len(self.said(w)), 1)
+        w = self.go()
+        w.enabled = ""
+        self.settle(w)
+        self.assertEqual(self.said(w), [])
+
+    def is_comment(self, method, url):
+        return method == "POST" and url.endswith("/comments")
+
+    def test_lost_answers(self):
+        for fault, lag, there in (("lose-after", False, 1), ("lose-after", True, 1), ("lose-before", False, 0), ("die-after", False, 1), ("die-before", False, 0)):
+            w = self.go()
+            tries = []
+            w.bad["fb_lag"] = lag
+
+            def hook(n, method, url):
+                if self.is_comment(method, url):
+                    tries.append(1)
+                    return fault
+            w.hook = hook
+            for m in (1, 20, 41, 71, 101, 131):
+                try:
+                    w.cmd(at=SLOTS[0] + m * MIN)
+                except Crash:
+                    pass
+            self.assertEqual(len(tries), 1, (fault, lag))    # sent once, whatever became of it
+            self.assertEqual(sum(map(len, self.said(w))), there)
+            self.assertEqual(self.pins(w), int(there and not lag))
+            self.assertEqual(sum("nobody can tell if the comment" in s for s in w.sent), int(not there or lag))
+            self.one_each(w, [1])
+
+    def test_refused(self):
+        for keeps in (False, True):                         # Facebook says no, and may keep the comment anyway
+            w = self.go()
+            tries = []
+
+            def hook(n, method, url):
+                if self.is_comment(method, url):
+                    tries.append(1)
+                    if keeps:
+                        w.said[next(iter(w.fb))] = [{"id": "c1", "message": "SAYWORD one"}]     # no name given
+                    return Resp(400, {}, b'{"error": {"code": 368, "message": "SAYWORD"}}')
+            w.hook = hook
+            self.settle(w)
+            self.assertEqual(len(tries), 1)
+            self.assertEqual((self.pins(w), sum("refused the comment" in s for s in w.sent)), (int(keeps), int(not keeps)))
+            self.one_each(w, [1])
+
+    def test_owner_reply_is_not_ours(self):
+        w = self.go()
+
+        def hook(n, method, url):
+            if self.is_comment(method, url):
+                w.said[next(iter(w.fb))] = [{"id": "c1", "from": {"id": "777001"}, "message": "thank you"}]
+                return "lose-before"
+        w.hook = hook
+        self.settle(w)
+        self.assertEqual(self.pins(w), 0)
+        self.assertEqual(sum("nobody can tell if the comment" in s for s in w.sent), 1)
+
+    def test_switch_off_after_a_lost_answer(self):
+        w = self.go()
+        w.bad["fb_lag"] = True
+        w.hook = lambda n, method, url: "lose-after" if self.is_comment(method, url) else None
+        w.cmd(at=SLOTS[0] + MIN)
+        w.cmd(at=SLOTS[0] + 20 * MIN)
+        w.comment = ""
+        self.settle(w)
+        self.assertEqual(sum("nobody can tell if the comment" in s for s in w.sent), 1)
+
+    def test_film_sent_before_the_switch_but_found_later(self):
+        w = self.go(on="", first=False)
+        w.bad["fb_slow"] = True
+        w.cmd(at=SLOTS[0] + MIN)
+        w.comment = "on"
+        w.bad.clear()
+        self.settle(w)
+        self.assertEqual(w.live()["facebook"], [1])
+        self.assertEqual(self.said(w), [])
+
+    def test_bad_wordings_never_stop_the_posts(self):
+        for bad in ([""], ["  "], [5], ["a", "A "], ["#one"], ["x" * 501], "text", None, {}):
+            w = self.go(first=False)
+            w.config["fb_comments"] = bad
+            self.settle(w)
+            self.one_each(w, [1])
+            self.assertEqual(self.said(w), [])
+            self.assertEqual(sum("wordings" in s for s in w.sent), 1, bad)
+        w = self.go(first=False)
+        del w.config["fb_comments"]                         # an older CONFIG
+        self.settle(w)
+        self.one_each(w, [1])
+
+    def test_unread_is_not_empty(self):
+        w = self.go(2)
+        w.bad["fb_no_read"] = True                          # the comments cannot be read, so none is sent
+        self.settle(w)
+        self.assertEqual(sum(map(len, self.said(w))), 0)
+        self.settle(w, 1)                                   # and the next film still goes out
+        self.one_each(w, [1, 2])
+        w.cmd(at=SLOTS[0] + dt.timedelta(hours=30))
+        self.assertEqual(sum("refused the comment" in s for s in w.sent), 1)
+
+    def test_already_there(self):
+        w = self.go()
+        w.cmd(at=SLOTS[0] + MIN)
+        vid = next(iter(w.fb))
+        w.said[vid] = [{"id": "c1", "from": {"id": "777001"}, "message": " sayword   ONE"}]
+        self.settle(w)
+        self.assertEqual(len(w.said[vid]), 1)
+        w = self.go()
+        w.cmd(at=SLOTS[0] + MIN)
+        vid = next(iter(w.fb))
+        w.said[vid] = [{"id": "c2", "from": {"id": "5"}, "message": "SAYWORD one"},
+                       {"id": "c3", "from": {"id": "777001"}, "message": "thank you"}]
+        self.settle(w)                                      # a viewer's copy and the owner's reply are not our comment
+        self.assertEqual([m["message"] for m in w.said[vid]].count("SAYWORD one"), 2)
+
+    def test_hidden_film_gets_none(self):
+        w = self.go()
+        w.fb_hidden = True
+        self.settle(w)
+        self.assertEqual(self.said(w), [])
+
+    def test_odd_answer_never_stops_the_posts(self):
+        for said in (b"[]", b'{"data": [null]}', b'{"data": null}', b"{}"):
+            w = self.go(2)
+            w.hook = lambda n, method, url: Resp(200, {}, said) if "/comments" in url else None
+            self.settle(w)
+            self.settle(w, 1)
+            self.one_each(w, [1, 2])
+            self.assertNotIn("run_failed", w.log)
+
+
 class Week(Base):
     def run_week(self, w):
         for s in SLOTS[:21]:

@@ -5,6 +5,7 @@ Rules it keeps:
   - an intent is saved before every try; if the outcome is not known, the platform is asked, never posted to again blindly
   - before the first try too, the account is searched for the same words, in case the record was lost
   - two tries per platform per item, then it stops and alerts; one platform never blocks or repeats another
+  - a comment under a film is its own small job after everything else, with its own switch, and is never sent twice
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ ALIVE = dt.timedelta(days=30)           # GitHub stops schedules after 60 quiet 
 BUDGET = dt.timedelta(minutes=60)       # nothing new is started later than this into a run
 CHECKS = 3
 BY_HAND = dt.timedelta(hours=30)        # a catch-up lasts past the next day's backup runs, so its second try has a run to happen in
+COMMENT_LOOKS = 2                       # looks for a comment that got no yes, before a person is told
 FINAL = ("posted", "failed", "unsure", "halted")
 
 WORDS = {
@@ -37,6 +39,10 @@ WORDS = {
     "app_live": "Facebook posting is off: CONFIG does not say that the Meta app is Live.",
     "label": "{p}: the AI label was refused, so \"{t}\" goes out without it. Please set it by hand.",
     "cover": "{p}: the cover of \"{t}\" could not be set.",
+    "pin": "Facebook: the comment is under \"{t}\". Please pin it by hand: {u}",
+    "nocomment": "Facebook refused the comment under \"{t}\" or could not be asked. Please look, and add it by hand if it is not there: {u}",
+    "maybe": "Facebook: nobody can tell if the comment under \"{t}\" is there. It will not be sent again. Please look: {u}",
+    "wordings": "The comment wordings in CONFIG are no good, so no comments go out. Posting goes on.",
     "empty": "The queue is empty. This slot has nothing to post.",
     "low": "Films still waiting after this one: {n}.",
     "missed": "{n} slot(s) passed without a post.",
@@ -49,13 +55,13 @@ WORDS = {
 
 
 class Publisher:
-    def __init__(self, store, cfg, secrets, http, clock, enabled: bool, telegram: tuple[str, str] | None, trigger: str = ""):
+    def __init__(self, store, cfg, secrets, http, clock, enabled: bool, telegram: tuple[str, str] | None, trigger: str = "", comment: bool = False):
         self.store, self.cfg, self.http, self.clock, self.enabled, self.telegram = store, cfg, http, clock, enabled, telegram
         self.p = {n: c(http, secrets, cfg, clock) for n, c in ALL.items()}
         self.S: dict = {}
         self.trigger, self.read_only, self.word = trigger, False, "state"
         self.logins: dict[str, bool] = {}
-        self.t0 = clock.now()
+        self.comment, self.t0 = comment, clock.now()
 
     def save(self):
         self.store.save(self.S, self.word)
@@ -152,6 +158,12 @@ class Publisher:
             self.alert("public", "public")
         if not self.cfg["meta_app_live"]:
             self.alert("app-live", "app_live", every=6)
+        if self.comment and self.cfg["fb_comments"]:
+            self.S.setdefault("talk_since", iso(now))       # before this run posts anything, so its own film counts
+        else:
+            self.S.pop("talk_since", None)
+        if self.comment and self.cfg["fb_comments"] is None:
+            self.alert("wordings", "wordings", every=6)
         self.recheck()
         self.finish_open(q["items"])
         self.missed(now, slot)
@@ -161,6 +173,7 @@ class Publisher:
             log("slot_already_used")
         else:
             log("not_due")
+        self.comments()
         if self.S.get("fb_halt"):
             self.alert("fb-hidden", "hidden", every=6, t=self.S["fb_halt"])
         if now - when(self.S["alive"]) > ALIVE:
@@ -359,6 +372,7 @@ class Publisher:
             return                                  # only an item taken from "ready" a moment ago may go without that answer
         r["tries"] += 1
         r["state"], r["at"] = "intent", iso(now)
+        r.setdefault("sent_at", iso(now))
         self.save()                                 # the intent is on record before anything is sent
         self.mark(x)
         log("trying", item.id, name, r["tries"])
@@ -440,6 +454,61 @@ class Publisher:
                         log("unverified", iid, name)
                         self.alert(f"unverified-{iid}-{name}", "unverified", p=name.title(), t=x["title"][:80])
 
+    def comments(self):
+        """One comment, as the Page, under each film the public has been seen to get. Only films first sent after the switch went on.
+        One request per film for ever: after any answer but a yes it only looks, because a "no" can be wrong too."""
+        fb, since, page = self.p["facebook"], self.S.get("talk_since"), self.p["facebook"].s.get("META_PAGE_ID")
+        for iid, x in self.S["items"].items():
+            r, now = x["p"].get("facebook") or {}, self.clock.now()
+            c = r.get("comment") or {"looks": 0}
+            fresh = since and r.get("sent_at") and when(r["sent_at"]) >= when(since)
+            if r.get("state") != "posted" or r.get("verified") is not True or not r.get("vid") or c.get("end") or not (fresh or c.get("asked")):
+                continue
+            r["comment"] = c                        # first, so that trim keeps the film while this is open
+            if now - self.t0 > BUDGET:
+                return                              # the alerts of this run matter more
+
+            def end(how, event, word):
+                c["end"] = how
+                log(event, iid, "facebook")
+                if word:
+                    self.alert(f"comment-{iid}", word, t=x["title"][:80], u=f"https://www.facebook.com/watch/?v={r['vid']}")
+            lost = "nocomment" if c.get("no") or not c.get("asked") else "maybe"
+            try:
+                if not self.login("facebook"):
+                    raise LoginBad("login_bad")
+                # ours: our words, from the Page or with no name given
+                there = {short_hash(norm(m.get("message"))) for m in fb.comments(r) if (m.get("from") or {"id": page}).get("id") == page}
+            except (Unsure, Refused, LoginBad, AttributeError, KeyError, TypeError, ValueError):
+                if now - when(r["live_at"]) > GIVE_UP:
+                    end("unread", "comment_given_up", lost)
+                else:
+                    log("comment_unknown", iid, "facebook")
+                continue
+            if c.get("asked"):
+                c["looks"] += 1
+                if c["words"] in there:
+                    end("found", "comment_found", "pin")
+                elif c["looks"] >= COMMENT_LOOKS:
+                    end("unsure", "comment_given_up", lost)
+                continue
+            if there & {short_hash(norm(t)) for t in self.cfg["fb_comments"]}:
+                end("there", "comment_found", "")
+                continue
+            text = self.cfg["fb_comments"][self.S.get("talk_n", 0) % len(self.cfg["fb_comments"])]
+            c.update(asked=iso(now), words=short_hash(norm(text)))
+            self.S["talk_n"] = self.S.get("talk_n", 0) + 1
+            self.save()                             # on record before it is sent
+            try:
+                fb.comment(r, text)
+                end("sent", "comment_sent", "pin")
+            except (Refused, LoginBad):
+                c["no"] = True
+                log("comment_refused", iid, "facebook")
+            except (Unsure, AttributeError, KeyError, TypeError, ValueError):
+                log("comment_unknown", iid, "facebook")
+            self.save()
+
     def missed(self, now, slot):
         """Count slots whose three hours ran out with no item."""
         if "seen" not in self.S:                    # first live tick: nothing before today's open slot counts
@@ -458,7 +527,8 @@ class Publisher:
         now, S = self.clock.now(), self.S
         for iid, x in list(S["items"].items()):
             rs = list(x["p"].values())
-            if any(r["state"] not in FINAL or (r["state"] == "posted" and r.get("verified") is None) for r in rs):
+            if any(r["state"] not in FINAL or (r["state"] == "posted" and r.get("verified") is None)
+                   or not r.get("comment", {"end": 1}).get("end") for r in rs):
                 if now - when(x["at"]) < dt.timedelta(days=OPEN_DAYS):
                     continue
             if now - when(x["at"]) < dt.timedelta(days=FULL_DAYS if all(r["state"] == "posted" for r in rs) else OPEN_DAYS):

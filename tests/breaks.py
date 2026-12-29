@@ -87,6 +87,20 @@ BREAKS = [
     ("runs on forks", YML, "    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false\n    runs-on: ubuntu-24.04\n    timeout-minutes: 90", "    if: github.ref == 'refs/heads/main'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 90"),
     ("runs on any branch", YML, "    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false\n    runs-on: ubuntu-24.04\n    timeout-minutes: 90", "    if: github.event.repository.fork == false\n    runs-on: ubuntu-24.04\n    timeout-minutes: 90"),
     ("runs overlap", YML, "group: publish\n", "group: publish-${{ github.run_id }}\n"),
+    ("comment without its switch", PUB, 'if self.comment and self.cfg["fb_comments"]:', 'if self.cfg["fb_comments"]:'),
+    ("comment on old films", PUB, 'and when(r["sent_at"]) >= when(since)', ""),
+    ("comment judged by when it was found", PUB, 'when(r["sent_at"]) >= when(since)', 'when(r["live_at"]) >= when(since)'),
+    ("comment before the public sees it", PUB, 'or r.get("verified") is not True or not r.get("vid") or c.get("end")', 'or not r.get("vid") or c.get("end")'),
+    ("comment intent not saved", PUB, '            self.save()                             # on record before it is sent\n', ''),
+    ("refused comment sent again", PUB, '                c["no"] = True\n', '                del c["asked"]\n'),
+    ("lost comment sent again", PUB, '            if c.get("asked"):\n                c["looks"] += 1', '            if False:\n                c["looks"] += 1'),
+    ("lost comment forgotten when switched off", PUB, 'or not (fresh or c.get("asked"))', "or not fresh"),
+    ("nameless comment not ours", PUB, '(m.get("from") or {"id": page})', '(m.get("from") or {})'),
+    ("viewer's comment taken for ours", PUB, ' if (m.get("from") or {"id": page}).get("id") == page}', "}"),
+    ("owner's comment taken for ours", PUB, 'if c["words"] in there:', "if there:"),
+    ("same comment every time", PUB, '[self.S.get("talk_n", 0) % len(self.cfg["fb_comments"])]', "[0]"),
+    ("comment error stops the run", PUB, "except (Unsure, Refused, LoginBad, AttributeError, KeyError, TypeError, ValueError):\n                if now", "except (Unsure, Refused, LoginBad):\n                if now"),
+    ("bad comment wordings stop the posts", "kite/core.py", '            c["fb_comments"] = None', '            raise ValueError'),
     ("hung run never reported", YML, "        timeout-minutes: 80 ", "        # "),
 ]
 
@@ -102,7 +116,7 @@ def one(b):
         (d / file).write_text(text.replace(old, new), encoding="utf-8", newline="\n")
         # the slow tests with real video files only matter for the file gates
         parts = [("test_parts.py", ["Media"]), ("test_publisher.py", ["Items"])] if file == "kite/gates.py" else [
-            ("test_parts.py", ["Privacy", "Workflow"]), ("test_publisher.py", ["Slots", "Lost", "Rules", "Items"]), ("test_publisher.py", [])]        # quick ones first
+            ("test_parts.py", ["Privacy", "Workflow"]), ("test_publisher.py", ["Slots", "Lost", "Comments", "Rules", "Items"]), ("test_publisher.py", [])]        # quick ones first
         for part, names in parts:
             only = [x for n in names for x in ("-k", n)]
             try:
