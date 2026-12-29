@@ -1,6 +1,6 @@
 # paper-kite
 
-Posts one finished vertical film (up to 595 seconds) per time slot to YouTube, a Facebook Page, Instagram and TikTok, from
+Posts one finished vertical video per time slot, a film (90 to 595 seconds) or a Short (under 90), to YouTube, a Facebook Page, Instagram and TikTok, from
 GitHub Actions. Everything that says whose channel it is lives in the repo secrets.
 
 **Posting is off until the repo variable `PUBLISH_ENABLED` is exactly `yes`.** With it off, a run only says what it would do.
@@ -13,7 +13,8 @@ GitHub Actions. Everything that says whose channel it is lives in the repo secre
   A release's name is `hold`, `ready` or `used`. It turns to `used` before anything is sent.
 - **Record.** `state.enc` is encrypted and saved before every step that anybody could see. (How far a Facebook upload got is only kept when a run ends normally; after a crash Facebook is asked.) If two runs overlap, the second
   one's save is refused and it stops before posting. Finished videos shrink to a few hashes after a day, then to their id.
-- **Slots.** Local hours on chosen weekdays from `CONFIG` (0 is Monday), so clock changes are handled. A slot can be claimed up to 3 hours late, by one
+- **Slots.** Local hours on chosen weekdays from `CONFIG` (0 is Monday), so clock changes are handled. Films go out at `slot_hours` on
+  `slot_days`, Shorts at `short_hours` every day. A slot only takes its own kind (`kind` in the item), so neither can use up the other's. A slot can be claimed up to 3 hours late, by one
   item, which then has 3 hours of its own to go out everywhere.
 - **No double posts.** The accounts are searched for the same words before every try, the first too, and an intent is
   saved. If the outcome is not known, the platform is asked. Each platform gets two tries per video, then stops and
@@ -60,7 +61,7 @@ Secrets: `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, `YT_REFRESH_TOKEN`, `META_PAGE_ACCE
 `META_IG_USER_ID`, `POSTFORME_API_KEY`, `STATE_KEY`, `CONFIG`, and optionally `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
 
 `CONFIG` is one JSON object with exactly these fields: `label` (name used in alerts), `timezone`, `slot_hours`,
-`slot_days`, `language`, `yt_handle`, `fb_page_name`, `ig_username`, `tiktok_name`, `fb_control_url` (a reel known to be public),
+`slot_days`, `short_hours` (`[]` for no Shorts; all hours together at least 4 apart), `language`, `yt_handle`, `fb_page_name`, `ig_username`, `tiktok_name`, `fb_control_url` (a reel known to be public),
 `fb_comments` (the comment wordings, used in turn; `[]` for none), `meta_app_live` (set to `true` by hand once the Meta app is Live; there is no known API for it), `banned_words`, `required_words` (each must be in every caption, such as the word that
 says the story is made up). If the hours change, change the backup hours in `publish.yml` too: they must cover the slot and the six hours after it.
 
@@ -70,7 +71,7 @@ replaces a `STATE_KEY` that is already there.
 
 ## Queue a video
 
-`python enqueue.py add video.mp4 meta.json --cover tall.jpg --wide wide.jpg` (fields are described at the top of `enqueue.py`).
+`python enqueue.py add video.mp4 meta.json --cover tall.jpg --wide wide.jpg` (`"kind"` in the JSON says `film` or `short`, split at 90 seconds; a Short needs no `--wide`; if Short hours are added while posting is on, one false "slots passed" alert may come; fields are described at the top of `enqueue.py`).
 The file must be 30 or 60 fps with its index first (ffmpeg `-movflags +faststart`). Hashtags are added to every caption. `python enqueue.py list` shows the queue.
 
 The tall picture (9:16) goes to Facebook and Instagram, the wide one (16:9) to YouTube.

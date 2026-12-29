@@ -14,7 +14,7 @@ PLATFORMS = ("youtube", "facebook", "instagram", "tiktok")
 LATE = dt.timedelta(hours=3)            # a slot may be claimed up to this long after it starts
 POST_FOR = dt.timedelta(hours=3)        # and from the claim, posting gets this long of its own
 MAX_TRIES = 2                           # per platform per item, for ever
-LOW_STOCK = 2                           # warn when fewer than this many films wait
+LOW_STOCK = {"film": 2, "short": 6}     # warn when fewer than this many of a kind wait
 SECRETS = ("YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN", "META_PAGE_ACCESS_TOKEN", "META_PAGE_ID",
            "META_IG_USER_ID", "POSTFORME_API_KEY")
 
@@ -42,7 +42,7 @@ outside_window halted verified not_verified_yet unverified hidden_from_public pu
 slot_missed low_stock login_ok login_bad login_unchecked wrong_account missing_secret alert_sent alert_not_sent
 another_run_active state_missing state_unreadable state_not_saved state_exists state_created config_invalid
 item_unreadable release_is_public cover_set cover_not_set label_refused platform_code_error run_failed done
-ready on_hold days_left posted_total failed_total unsure_total minutes_to_next_slot resumed control_visible
+ready on_hold days_left days_left_short posted_total failed_total unsure_total minutes_to_next_slot resumed control_visible
 control_not_visible telegram_ok telegram_missing telegram_bad state_ok too_long_running github_refused
 record_behind queue_not_empty repaired counted_as_used nothing_to_catch_up backup_timer_opened
 comment_sent comment_found comment_refused comment_unknown comment_given_up
@@ -56,7 +56,7 @@ def log(event: str, item: str = "", platform: str = "", n: int | None = None) ->
 
 
 # ---------------------------------------------------------------- settings
-CONFIG_KEYS = {"label": str, "timezone": str, "slot_hours": list, "slot_days": list, "language": str, "yt_handle": str, "fb_page_name": str, "ig_username": str,
+CONFIG_KEYS = {"label": str, "timezone": str, "slot_hours": list, "slot_days": list, "short_hours": list, "language": str, "yt_handle": str, "fb_page_name": str, "ig_username": str,
                "tiktok_name": str, "fb_control_url": str, "meta_app_live": bool, "banned_words": list, "required_words": list, "fb_comments": list}
 
 
@@ -65,15 +65,18 @@ def read_config(text: str) -> dict:
     try:
         c = json.loads(text)
         c.setdefault("fb_comments", [])     # an older CONFIG has none; a comment setting must never stop the posts
+        c.setdefault("short_hours", [])     # no Shorts
         assert isinstance(c, dict) and set(c) == set(CONFIG_KEYS)
         assert all(type(c[k]) is t for k, t in CONFIG_KEYS.items() if k != "fb_comments")
         assert all(c[k].strip() for k, t in CONFIG_KEYS.items() if t is str)
         assert c["fb_control_url"].startswith("https://www.facebook.com/")
         ZoneInfo(c["timezone"])
-        h = c["slot_hours"]
-        assert h and h == sorted(set(h)) and all(type(x) is int and 0 <= x <= 23 for x in h)
-        # slots must be further apart than the late window, clock changes included, or two could be open at once
-        assert all((b - a) % 24 > 4 for a, b in zip(h, h[1:] + h[:1])) or len(h) == 1
+        for h in (c["slot_hours"], c["short_hours"]):
+            assert h == sorted(set(h)) and all(type(x) is int and 0 <= x <= 23 for x in h)
+        assert c["slot_hours"]
+        h = sorted(c["slot_hours"] + c["short_hours"])
+        # slots of both kinds are never closer than the late window, clock changes included, so one ends before the next begins
+        assert all((b - a) % 24 >= 4 for a, b in zip(h, h[1:] + h[:1])) or len(h) == 1
         d = c["slot_days"]                  # 0 is Monday
         assert d and d == sorted(set(d)) and all(type(x) is int and 0 <= x <= 6 for x in d)
         assert all(isinstance(w, str) and w.strip() for w in c["banned_words"] + c["required_words"])
@@ -91,12 +94,17 @@ def slots_between(cfg: dict, start: dt.datetime, end: dt.datetime) -> list[dt.da
     tz, out = ZoneInfo(cfg["timezone"]), []
     day, last = start.astimezone(tz).date() - dt.timedelta(days=1), end.astimezone(tz).date() + dt.timedelta(days=1)
     while day <= last:
-        for h in cfg["slot_hours"] if day.weekday() in cfg["slot_days"] else ():
+        for h in [*(cfg["slot_hours"] if day.weekday() in cfg["slot_days"] else ()), *cfg.get("short_hours", ())]:
             t = dt.datetime(day.year, day.month, day.day, h, tzinfo=tz).astimezone(UTC)
             if start < t <= end:
                 out.append(t)
         day += dt.timedelta(days=1)
     return sorted(set(out))
+
+
+def kind_of(cfg: dict, slot: dt.datetime) -> str:
+    """What a slot is for: a film or a Short. The hours of the two never meet."""
+    return "short" if slot.astimezone(ZoneInfo(cfg["timezone"])).hour in cfg.get("short_hours", ()) else "film"
 
 
 def current_slot(cfg: dict, now: dt.datetime) -> dt.datetime:

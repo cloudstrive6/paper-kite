@@ -1,7 +1,8 @@
-"""One tick: check what went out before, finish what is unfinished, then fill the open slot with the oldest ready item.
+"""One tick: check what went out before, finish what is unfinished, then fill the open slot with the oldest ready item of its kind.
 
 Rules it keeps:
   - a slot is claimed in the saved record before anything is sent, so it never takes two items
+  - a slot is for films or for Shorts, and never takes the other kind
   - an intent is saved before every try; if the outcome is not known, the platform is asked, never posted to again blindly
   - before the first try too, the account is searched for the same words, in case the record was lost
   - two tries per platform per item, then it stops and alerts; one platform never blocks or repeats another
@@ -15,7 +16,7 @@ import urllib.parse
 from pathlib import Path
 
 from . import gates
-from .core import LATE, LOW_STOCK, MAX_TRIES, PLATFORMS, POST_FOR, Stop, current_slot, iso, known, log, next_slot, norm, short_hash, slots_between, when
+from .core import LATE, LOW_STOCK, MAX_TRIES, PLATFORMS, POST_FOR, Stop, current_slot, iso, kind_of, known, log, next_slot, norm, short_hash, slots_between, when
 from .net import NetError
 from .platforms import ALL, DOUBT, LIVE, NOT, Doubt, Item, LoginBad, Refused, Unsure
 
@@ -43,8 +44,8 @@ WORDS = {
     "nocomment": "Facebook refused the comment under \"{t}\" or could not be asked. Please look, and add it by hand if it is not there: {u}",
     "maybe": "Facebook: nobody can tell if the comment under \"{t}\" is there. It will not be sent again. Please look: {u}",
     "wordings": "The comment wordings in CONFIG are no good, so no comments go out. Posting goes on.",
-    "empty": "The queue is empty. This slot has nothing to post.",
-    "low": "Films still waiting after this one: {n}.",
+    "empty": "No {k} is ready. This slot has nothing to post.",
+    "low": "{k} videos still waiting after this one: {n}.",
     "missed": "{n} slot(s) passed without a post.",
     "rejected": "\"{t}\" was refused and will not be posted: {why}.",
     "timer": "The last {n} slots were opened by GitHub's backup schedule. The outside timer looks dead.",
@@ -61,6 +62,7 @@ class Publisher:
         self.S: dict = {}
         self.trigger, self.read_only, self.word = trigger, False, "state"
         self.logins: dict[str, bool] = {}
+        self.kinds: dict[str, str | None] = {}
         self.comment, self.t0 = comment, clock.now()
 
     def save(self):
@@ -119,6 +121,21 @@ class Publisher:
                 wide.write_bytes(self.store.download(q["assets"]["wide.jpg"]))
         return Item(q["id"], box["meta"], video, cover, lambda name: self.store.link(q["assets"][name]), wide), box
 
+    def kind(self, q: dict) -> str | None:
+        """film or short, from the small encrypted file. None if the item is broken: then the full load says what is wrong.
+        GitHub trouble is a NetError and is never taken for an answer."""
+        if q["id"] not in self.kinds:
+            try:
+                k = self.load(q, Path(), False)[0].meta["kind"]
+            except Stop as e:
+                if e.code != "state_unreadable":
+                    raise NetError(e.code) from None
+                k = None
+            except (KeyError, TypeError):
+                k = None
+            self.kinds[q["id"]] = k if k in gates.KINDS else None
+        return self.kinds[q["id"]]
+
     def problems(self, item: Item, box: dict, files=True) -> list[str]:
         bad = gates.text_problems(item.meta, self.cfg["banned_words"], self.cfg["required_words"])
         if box["digest"] != gates.digest(item.meta, box["video_sha"], box["cover_sha"], box.get("wide_sha")) or box["video_sha"][:12] != item.id:
@@ -130,7 +147,7 @@ class Publisher:
             if gates.sha256(item.video) != box["video_sha"] or (item.cover and gates.sha256(item.cover) != box["cover_sha"]) or (item.wide and gates.sha256(item.wide) != box["wide_sha"]):
                 bad.append("checksum")
             else:
-                bad += gates.file_problems(item.video, item.cover, item.wide)
+                bad += gates.file_problems(item.video, item.cover, item.wide, kind=item.meta["kind"])
         return bad
 
     @staticmethod
@@ -150,7 +167,7 @@ class Publisher:
             if now - when(self.S["alive"]) > ALIVE:
                 self.S["alive"] = iso(now)
                 self.save()
-            return self.dry(waiting, is_open, files=False)
+            return self.dry(waiting, is_open, False, [kind_of(self.cfg, slot)])
         if in_time and self.S.get("opened") != iso(slot):
             self.opened(slot, now)
         if q["leaked"]:
@@ -201,39 +218,62 @@ class Publisher:
     def used(self, slot) -> bool:
         return any(x["slot"] == iso(slot) for x in self.S["items"].values())
 
-    def dry(self, waiting, is_open, files) -> int:
+    def dry(self, waiting, is_open, files, kinds) -> int:
         """Says what a real tick would do. Sends nothing and saves nothing."""
         log("switch_off_dry_run")
         if not is_open and not files:
             log("not_due")
             return 0
-        for q in [q for q in waiting if q["ready"]][:3]:
-            with tempfile.TemporaryDirectory() as t:
-                try:
-                    bad = self.problems(*self.load(q, Path(t), files), files)
-                except (Stop, NetError, KeyError, TypeError):
-                    log("item_unreadable", q["id"])
-                    continue
-            if bad:
-                log("would_reject", q["id"])
-                continue
-            for name in PLATFORMS:
-                log("would_post", q["id"], name)
-            return 0
-        log("queue_empty")
+        for kind in kinds:
+            looked = 0
+            for q in (q for q in waiting if q["ready"]):
+                with tempfile.TemporaryDirectory() as t:
+                    try:
+                        if self.kind(q) not in (kind, None):
+                            continue
+                        looked += 1
+                        item, box = self.load(q, Path(t), files)
+                        if self.other(item, kind):
+                            continue
+                        bad = self.problems(item, box, files)
+                    except (Stop, NetError, KeyError, TypeError):
+                        log("item_unreadable", q["id"])
+                        bad = None
+                if bad == []:
+                    for name in PLATFORMS:
+                        log("would_post", q["id"], name)
+                    break
+                if bad:
+                    log("would_reject", q["id"])
+                if looked == 3:
+                    log("queue_empty")
+                    break
+            else:
+                log("queue_empty")
         return 0
 
     def fill(self, slot, waiting):
-        """Claim the open slot for the oldest item that passes every gate, then post it."""
+        """Claim the open slot for the oldest item of its kind that passes every gate, then post it."""
         if not any(self.login(n) for n in PLATFORMS if not self.blocked(n)):
             return                                  # nothing works: keep the item, a later tick may still make the slot
-        bad_files = 0
+        bad_files, unseen, kind = 0, 0, kind_of(self.cfg, slot)
         for i, q in enumerate(waiting):
             if not q["ready"]:
+                continue
+            try:
+                if self.kind(q) not in (kind, None):
+                    continue
+            except NetError:                        # film or Short? wait for the next tick; after that it may not hold up the others
+                log("item_unreadable", q["id"])
+                unseen += 1
+                if unseen == 2 or self.clock.now() - slot < SETTLE:
+                    return
                 continue
             with tempfile.TemporaryDirectory() as t:
                 try:
                     item, box = self.load(q, Path(t))
+                    if self.other(item, kind):
+                        continue
                     bad = self.problems(item, box)
                 except NetError:
                     log("item_unreadable", q["id"])
@@ -261,14 +301,34 @@ class Publisher:
                                             "p": {n: {"state": "todo", "tries": 0, "first_at": iso(slot)} for n in PLATFORMS}}
                 log("claimed", item.id)             # the first save makes it real. If another run got there first, that save stops this run
                 self.work(item, fresh=True)
-            left = sum(1 for x in waiting[i + 1:] if x["ready"])
-            if left < LOW_STOCK:
+            left = self.stock(waiting[i + 1:], kind, LOW_STOCK[kind])
+            if left is not None and left < LOW_STOCK[kind]:
                 log("low_stock", n=left)
-                self.alert("low", "low", n=left)
+                self.alert("low-" + kind, "low", n=left, k=kind.title())
+            return
+        if unseen:
             return
         log("queue_empty")
         self.S["empty"] = iso(slot)
-        self.alert("empty-" + iso(slot), "empty")
+        self.alert("empty-" + iso(slot), "empty", k=kind)
+
+    @staticmethod
+    def other(item: Item, kind: str) -> bool:
+        """The last look before posting: this is really a video of the other kind."""
+        k = item.meta.get("kind") if isinstance(item.meta, dict) else None
+        return k in gates.KINDS and k != kind
+
+    def stock(self, waiting, kind, enough=10 ** 6) -> int | None:
+        """Ready items of one kind; stops counting at enough. None if GitHub does not answer."""
+        n = 0
+        for q in waiting:
+            try:
+                n += q["ready"] and self.kind(q) == kind
+            except NetError:
+                return None
+            if n >= enough:
+                break
+        return n
 
     def blocked(self, name) -> bool:
         return name == "facebook" and bool(self.S.get("fb_halt") or not self.cfg["meta_app_live"])
@@ -545,7 +605,7 @@ class Publisher:
 
     # ------------------------------------------------------------ other commands
     def dry_run(self) -> int:
-        return self.dry(self.waiting(self.open()["items"]), True, files=True)
+        return self.dry(self.waiting(self.open()["items"]), True, True, ["film", "short"] if self.cfg["short_hours"] else ["film"])
 
     def catch_up(self, platform: str = "") -> int:
         """By hand: the oldest kept item gets another chance on platforms where it was never tried. Uncertain ones stay out."""
@@ -600,7 +660,12 @@ class Publisher:
         ready, states = sum(x["ready"] for x in q), [r["state"] for x in self.S["items"].values() for r in x["p"].values()]
         log("ready", n=ready)
         log("on_hold", n=len(q) - ready)
-        log("days_left", n=ready * 7 // (len(self.cfg["slot_hours"]) * len(self.cfg["slot_days"])))
+        film, short = self.stock(q, "film"), self.stock(q, "short")
+        if None in (film, short):
+            raise Stop("github_refused")
+        log("days_left", n=film * 7 // (len(self.cfg["slot_hours"]) * len(self.cfg["slot_days"])))
+        if self.cfg["short_hours"]:
+            log("days_left_short", n=short // len(self.cfg["short_hours"]))
         for k in ("posted", "failed", "unsure"):
             log(k + "_total", n=states.count(k) + self.S["n"].get(k, 0))
         now = self.clock.now()

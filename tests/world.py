@@ -51,7 +51,7 @@ class Crash(BaseException):
 
 def meta(n, **kw):
     c = f"CAPWORD number {n} about a calm morning"
-    return {"title": f"TITLEWORD {n}", "captions": {p: c for p in gates.CAPTIONS}, "hashtags": ["#one", "#two"], "approved": True,
+    return {"kind": "film", "title": f"TITLEWORD {n}", "captions": {p: c for p in gates.CAPTIONS}, "hashtags": ["#one", "#two"], "approved": True,
             "ai_generated": True, "youtube_altered_content": False, **kw}
 
 

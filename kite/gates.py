@@ -9,9 +9,11 @@ from pathlib import Path
 
 # TikTok takes 10 minutes at most, Instagram 15 minutes and 300 MB, so one file fits all four
 W, H, FPS, MAX_SECONDS, MIN_SECONDS, LUFS, LUFS_TOL = 1080, 1920, (30, 60), 595.0, 3.0, -14.0, 1.5
+SHORT_SECONDS = 90.0        # a Short is shorter than this, a film is not
 MAX_VIDEO, MAX_COVER, MAX_TAGS = 300_000_000, 2_000_000, 5
 CAPTIONS = ("youtube", "facebook", "instagram", "tiktok")
-KEYS = {"title", "captions", "hashtags", "approved", "ai_generated", "youtube_altered_content"}
+KINDS = ("film", "short")
+KEYS = {"kind", "title", "captions", "hashtags", "approved", "ai_generated", "youtube_altered_content"}
 LIMITS = {"youtube": 5000, "facebook": 2200, "instagram": 2200, "tiktok": 2200}
 NAMING = re.compile(r"source|author|book|article|credit|citation|reference|url|link|quote", re.I)
 NAMED = re.compile(r"(?im)^\s*(sources?|authors?|books?|credits?|references?|citations?)\s*:|\baccording to\b|\bbased on the book\b")
@@ -43,7 +45,7 @@ def text_problems(meta, banned=(), required=()) -> list[str]:
     if set(meta) != KEYS:
         return bad + ["bad_shape"]
     c, tags, title = meta["captions"], meta["hashtags"], meta["title"]
-    if not (isinstance(title, str) and isinstance(c, dict) and set(c) == set(CAPTIONS) and all(isinstance(v, str) and v.strip() for v in c.values())
+    if not (meta["kind"] in KINDS and isinstance(title, str) and isinstance(c, dict) and set(c) == set(CAPTIONS) and all(isinstance(v, str) and v.strip() for v in c.values())
             and isinstance(tags, list) and all(isinstance(t, str) and re.fullmatch(r"#\w+", t) for t in tags)
             and all(type(meta[k]) is bool for k in ("approved", "ai_generated", "youtube_altered_content"))):
         return bad + ["bad_shape"]
@@ -117,7 +119,7 @@ def picture_size(path) -> tuple[int, int] | None:
     return None
 
 
-def file_problems(video, cover=None, wide=None, measured: dict | None = None) -> list[str]:
+def file_problems(video, cover=None, wide=None, measured: dict | None = None, kind: str | None = None) -> list[str]:
     if Path(video).stat().st_size > MAX_VIDEO:
         return ["file_too_big"]
     try:
@@ -129,6 +131,8 @@ def file_problems(video, cover=None, wide=None, measured: dict | None = None) ->
         bad.append("not_1080x1920")
     if not MIN_SECONDS <= m["seconds"] < MAX_SECONDS:
         bad.append("length")
+    elif kind and (m["seconds"] < SHORT_SECONDS) != (kind == "short"):
+        bad.append("wrong_kind_for_length")
     if m["vcodec"] != "h264" or m["fps"] not in FPS:
         bad.append("video_format")
     if not streamable(video):

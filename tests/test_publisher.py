@@ -12,6 +12,7 @@ from world import WIDE, CONFIG, GOOD, HOURS, KEY, PRIVATE, TZ, Crash, World, met
 from kite import platforms, core, gates
 from kite.core import LATE, PLATFORMS, UTC, Box, Stop, current_slot, iso, slots_between
 from kite.net import Resp
+from kite.publisher import Publisher
 
 MIN = dt.timedelta(minutes=1)
 START = dt.datetime(2026, 6, 1, tzinfo=UTC)
@@ -155,6 +156,140 @@ class Slots(Base):
         self.assertIn("config_invalid", w.last)
 
 
+class TwoKinds(Base):
+    """Films and Shorts: each slot takes its own kind only."""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(gates, "measure", lambda path: {**GOOD, "seconds": 45.0 if b"tiny" in Path(path).read_bytes() else 540.0})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def two(self, films=(), shorts=()):
+        """One film hour and two Short hours a day, films on one weekday only."""
+        w = World("2026-06-01T00:00:00Z")           # a Monday
+        self.worlds.append(w)
+        w.config.update(timezone="Asia/Bangkok", slot_hours=[20], slot_days=[2], short_hours=[7, 12, 16])
+        for n in shorts:
+            w.add(n, video=b"tiny %d" % n, kind="short")
+        for n in films:
+            w.add(n)
+        return w
+
+    def at(self, w, day, hour, minute=0):
+        return w.cmd(at=dt.datetime(2026, 6, day, hour, minute, tzinfo=ZoneInfo("Asia/Bangkok")).astimezone(UTC))
+
+    def test_a_week(self):
+        w = self.two(films=[91, 92], shorts=range(1, 25))       # Shorts first in the queue, more than a week of them
+        for day in range(2, 9):                     # Tuesday to Monday
+            for h in (7, 12, 16, 20):
+                for m in (0, 20, 41):
+                    self.at(w, day, h, m)
+        self.one_each(w, [*range(1, 22), 91])       # one film, on Wednesday, although 21 Shorts were ahead of it
+
+    def test_neither_takes_the_other_slot(self):
+        w = self.two(films=[91])
+        for h in (7, 12, 16):
+            self.at(w, 3, h)
+        self.one_each(w, [])
+        self.assertTrue(any("No short is ready" in t for t in w.sent))
+        self.at(w, 3, 20)
+        self.one_each(w, [91])
+        w = self.two(shorts=[1])
+        self.at(w, 3, 20)
+        self.one_each(w, [])
+        self.assertTrue(any("No film is ready" in t for t in w.sent))
+        self.at(w, 4, 7)
+        self.one_each(w, [1])
+
+    def test_stock_is_counted_by_kind(self):
+        w = self.two(films=range(90, 99), shorts=[1, 2, 3])
+        self.at(w, 2, 7)
+        self.assertTrue(any("Short videos still waiting after this one: 2" in t for t in w.sent))
+        w.cmd("status")
+        self.assertIn("days_left 63", w.last)       # nine films, one a week
+        self.assertIn("days_left_short 0", w.last)
+        n = len(w.sent)
+        self.at(w, 3, 20)
+        self.assertFalse(any("Film videos" in t for t in w.sent[n:]))
+
+    def trouble(self, w, item, times):
+        """GitHub answers 503 for this item's small file, this many times."""
+        rel = next(r for r in w.rel.values() if r["tag_name"] == "q-" + item)
+        n, real, left = next(a["id"] for a in rel["assets"] if a["name"] == "item.enc"), w.http, [times]
+
+        def http(method, url, *a, **k):
+            if url.endswith(f"/releases/assets/{n}") and left[0]:
+                left[0] -= 1
+                return Resp(503, {}, b"")
+            return real(method, url, *a, **k)
+        w.http = http
+
+    def test_github_trouble_never_mixes_them(self):
+        for times in (4, 8, 400):
+            w = self.two()
+            film = w.add(91)
+            for n in (1, 2):
+                w.add(n, video=b"tiny %d" % n, kind="short")
+            self.trouble(w, film, times)
+            self.at(w, 2, 7)
+            self.one_each(w, [])                    # it waits: the first in the queue may be a Short
+            self.at(w, 2, 7, 20)
+            self.one_each(w, [1])                   # one item nobody can read does not hold up the rest
+            self.assertFalse(any("No short" in t or "No film" in t for t in w.sent))
+
+    def test_last_look(self):
+        """Even if the first look was wrong, the full item is compared with the slot before anything is sent."""
+        w = self.two(films=[91])                    # the film is first in the queue
+        w.add(1, video=b"tiny 1", kind="short")
+        with mock.patch.object(Publisher, "kind", lambda self, q: None):
+            self.at(w, 2, 7)
+        self.one_each(w, [1])
+
+    def test_stock_unknown_is_not_low(self):
+        w = self.two(shorts=[1])
+        self.trouble(w, w.add(2, video=b"tiny 2", kind="short"), 400)
+        self.at(w, 2, 7)
+        self.one_each(w, [1])
+        self.assertFalse(any("still waiting" in t for t in w.sent))
+
+    def test_length_must_fit_the_kind(self):
+        w = self.two()
+        with self.assertRaises(SystemExit) as e:
+            w.add(1, video=b"tiny")                 # 45 seconds, called a film
+        self.assertIn("wrong_kind_for_length", str(e.exception))
+        with self.assertRaises(SystemExit) as e:
+            w.add(1, kind="short")                  # nine minutes, called a Short
+        self.assertIn("wrong_kind_for_length", str(e.exception))
+        with self.assertRaises(SystemExit) as e:
+            w.add(1, kind="reel")
+        self.assertIn("bad_shape", str(e.exception))
+        for s, kind, bad in ((89.9, "short", 0), (90.0, "short", 1), (89.9, "film", 1), (90.0, "film", 0)):
+            with tempfile.TemporaryDirectory() as t:
+                (Path(t) / "v.mp4").write_bytes(b"\0\0\0\x08moov")
+                self.assertEqual(gates.file_problems(Path(t) / "v.mp4", measured={**GOOD, "seconds": s}, kind=kind), ["wrong_kind_for_length"] * bad)
+
+    def test_dry_run_shows_both(self):
+        w = self.two(films=[91], shorts=[1])
+        w.enabled = "no"
+        w.cmd("dry-run")
+        self.assertEqual(w.last.count("would_post"), 8)
+        self.at(w, 3, 20)
+        self.assertEqual(w.last.count("would_post"), 4)
+        self.one_each(w, [])
+
+    def test_hours(self):
+        ok = {**CONFIG, "slot_hours": [20], "short_hours": [7, 12, 16]}
+        self.assertEqual(core.read_config(json.dumps(ok))["short_hours"], [7, 12, 16])
+        old = {k: v for k, v in ok.items() if k != "short_hours"}
+        self.assertEqual(core.read_config(json.dumps(old))["short_hours"], [])
+        for bad in ([20], [7, 12, 17], [12, 7], [0], "7", [7.0]):       # same hour, too close, unsorted, too close over midnight, not a list, not whole
+            if bad == [0]:
+                bad = [23]
+            with self.assertRaises(Stop, msg=bad):
+                core.read_config(json.dumps({**ok, "short_hours": bad}))
+
+
 class Ticks(Base):
     def test_late(self):
         w = self.world(2)
@@ -222,7 +357,7 @@ class Ticks(Base):
         w = self.world()
         w.cmd(at=SLOTS[0])
         w.cmd(at=SLOTS[0] + 20 * MIN)
-        self.assertEqual(sum("queue is empty" in t for t in w.sent), 1)
+        self.assertEqual(sum("No film is ready" in t for t in w.sent), 1)
         w.add(1)                                    # arrives inside the three hours: the slot is still good
         w.cmd(at=SLOTS[0] + 60 * MIN)
         self.one_each(w, [1])

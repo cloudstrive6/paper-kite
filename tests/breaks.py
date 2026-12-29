@@ -65,6 +65,12 @@ BREAKS = [
     ("eleven minutes allowed", "kite/gates.py", "595.0, 3.0", "660.0, 3.0"),
     ("words that must be there", "kite/gates.py", "if any(w.casefold() not in t.casefold() for w in required for t in texts.values()):", "if False:"),
     ("any day is a slot", "kite/core.py", 'if day.weekday() in cfg["slot_days"] else ()', ""),
+    ("no last look at the kind", PUB, "return k in gates.KINDS and k != kind", "return False"),
+    ("GitHub trouble taken for an answer", PUB, "raise NetError(e.code) from None", "k = None"),
+    ("low stock said without having looked", PUB, "                return None\n", "                pass\n"),
+    ("stock of both kinds together", PUB, 'q["ready"] and self.kind(q) == kind', 'q["ready"]'),
+    ("length not held to the kind", "kite/gates.py", "elif kind and", "elif False and"),
+    ("Shorts too close to films", "kite/core.py", 'h = sorted(c["slot_hours"] + c["short_hours"])', 'h = c["slot_hours"]'),
     ("Facebook finish before all parts", PLAT, "if r[\"at_byte\"] != size:", "if False:"),
     ("Facebook words not looked at", PLAT, "            r[\"accepted\"] = True                    #", "            pass  #"),
     ("one hidden look is enough", PLAT, ' and self.stranger(link) == "hidden":', ":"),
@@ -115,8 +121,8 @@ def one(b):
             return name, "DOES NOT FIT"
         (d / file).write_text(text.replace(old, new), encoding="utf-8", newline="\n")
         # the slow tests with real video files only matter for the file gates
-        parts = [("test_parts.py", ["Media"]), ("test_publisher.py", ["Items"])] if file == "kite/gates.py" else [
-            ("test_parts.py", ["Privacy", "Workflow"]), ("test_publisher.py", ["Slots", "Lost", "Comments", "Rules", "Items"]), ("test_publisher.py", [])]        # quick ones first
+        parts = [("test_parts.py", ["Media"]), ("test_publisher.py", ["Items", "TwoKinds"])] if file == "kite/gates.py" else [
+            ("test_parts.py", ["Privacy", "Workflow"]), ("test_publisher.py", ["TwoKinds", "Slots", "Lost", "Comments", "Rules", "Items"]), ("test_publisher.py", [])]        # quick ones first
         for part, names in parts:
             only = [x for n in names for x in ("-k", n)]
             try:

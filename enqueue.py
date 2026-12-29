@@ -3,10 +3,10 @@
   python enqueue.py add VIDEO.mp4 META.json [--cover TALL.jpg] [--wide WIDE.jpg] [--replace]
   python enqueue.py list
 
-TALL.jpg (9:16) is for Facebook and Instagram, WIDE.jpg (16:9) for YouTube.
+TALL.jpg (9:16) is for Facebook and Instagram, WIDE.jpg (16:9) for YouTube. A Short needs no WIDE.jpg.
 
-META.json (all six fields, nothing else):
-  {"title": "...", "captions": {"youtube": "...", "facebook": "...", "instagram": "...", "tiktok": "..."},
+META.json (all seven fields, nothing else). kind is "film" (90 seconds or more) or "short" (less):
+  {"kind": "film", "title": "...", "captions": {"youtube": "...", "facebook": "...", "instagram": "...", "tiktok": "..."},
    "hashtags": ["#one", "#two"], "approved": true, "ai_generated": true, "youtube_altered_content": false}
 
 The item is refused if any gate fails, so nothing broken waits in the queue. An item with "approved": false may be
@@ -101,8 +101,8 @@ class Queue:
         return rel or {}
 
     def add(self, video: Path, meta: dict, cover: Path | None = None, replace=False, wide: Path | None = None) -> str:
-        bad = [b for b in gates.text_problems(meta, self.banned, self.required) if b != "not_approved"] + gates.file_problems(video, cover, wide)
-        bad += ["no_wide_cover"] if cover and not wide else []             # YouTube would show the tall one
+        bad = [b for b in gates.text_problems(meta, self.banned, self.required) if b != "not_approved"] + gates.file_problems(video, cover, wide, kind=meta["kind"] if isinstance(meta, dict) and meta.get("kind") in gates.KINDS else None)
+        bad += ["no_wide_cover"] if cover and not wide and "bad_shape" not in bad and meta["kind"] == "film" else []             # YouTube would show the tall one
         if bad:
             raise SystemExit("Refused: " + ", ".join(bad))
         vsha, csha, wsha = gates.sha256(video), gates.sha256(cover) if cover else None, gates.sha256(wide) if wide else None
